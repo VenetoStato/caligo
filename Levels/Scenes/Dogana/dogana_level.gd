@@ -9,7 +9,7 @@ const DoganaFx := preload("res://Levels/Scenes/Dogana/dogana_fx.gd")
 @export var spawn_path: NodePath = NodePath("Gameplay/Spawn")
 @export var persistence_enabled := true
 
-const GRACE_SAVE_PATH := "user://dogana_grace_sites.cfg"
+var _grace_save_path := "user://dogana_grace_sites.cfg"
 
 var _player: CharacterBody2D
 var _active_checkpoint: Vector2
@@ -307,6 +307,9 @@ func _on_finish_entered(body: Node2D) -> void:
 	if body != _player or _completed or not _boss_is_defeated:
 		return
 	_completed = true
+	_save_graces()
+	_sync_finish()
+	DoganaFx.pulse_ring(self, _player.global_position, Color(0.95, 0.82, 0.4, 0.9))
 	_show_message("PUNTA DELLA DOGANA COMPLETATA")
 	if AchievementManager and AchievementManager.has_method("unlock"):
 		AchievementManager.call("unlock", "dogana_fortuna")
@@ -449,9 +452,12 @@ func _use_salute_passage(interactable: Area2D) -> void:
 	if target.y < -100.0:
 		_mark_region_discovered("salute")
 		_mark_access_open("salute")
-		_show_message("SANTA MARIA DELLA SALUTE  •  IL CUSTODE ATTENDE NELLA NAVE")
+		_show_message("SANTA MARIA DELLA SALUTE" if _boss_is_defeated else "SANTA MARIA DELLA SALUTE  •  IL CUSTODE ATTENDE NELLA NAVE")
 	else:
-		_show_message("RITORNO SUL SAGRATO DELLA SALUTE")
+		if _boss_is_defeated and not _completed:
+			_show_message("SEGUI LA LUCE A DESTRA SUL SAGRATO  →")
+		else:
+			_show_message("RITORNO SUL SAGRATO DELLA SALUTE")
 
 
 func _update_passage_availability(inside: bool) -> void:
@@ -510,13 +516,24 @@ func _on_boss_defeated() -> void:
 	_apply_grab_hook_unlock()
 	_save_graces()
 	_set_boss_arena_sealed(false)
-	var finish := get_node_or_null("Gameplay/FortunaSummit") as Area2D
-	if finish:
-		var finish_collision := finish.get_node_or_null("CollisionShape2D") as CollisionShape2D
-		if finish_collision:
-			finish_collision.set_deferred("disabled", false)
-		finish.set_deferred("monitoring", true)
+	_sync_finish()
 	_show_message("CUSTODE SCONFITTO  •  VITA IN PIU'  •  AMO: [C] CAMBIA  [F] LANCIA  [R] TRAINA")
+
+
+func _sync_finish() -> void:
+	var finish := get_node_or_null("Gameplay/FortunaSummit") as Area2D
+	if not finish:
+		return
+	var active := _boss_is_defeated and not _completed
+	var shape := finish.get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if shape:
+		shape.set_deferred("disabled", not active)
+	finish.set_deferred("monitoring", active)
+	var aura := finish.get_node_or_null("SoftAura") as CPUParticles2D
+	if active and not aura:
+		aura = DoganaFx.make_soft_aura(finish, Vector2.ZERO, Color(1.0, 0.83, 0.38), 20)
+	if aura:
+		aura.emitting = active
 
 
 func _mark_access_open(access_id: String) -> void:
@@ -684,7 +701,7 @@ func _debug_travel_allowed() -> bool:
 
 func _load_graces() -> void:
 	var config := ConfigFile.new()
-	if config.load(GRACE_SAVE_PATH) != OK:
+	if config.load(_grace_save_path) != OK:
 		return
 	_current_grace = str(config.get_value("graces", "current", ""))
 	for site_id in ["pontile", "dogana", "fortuna"]:
@@ -695,6 +712,7 @@ func _load_graces() -> void:
 			_discovered_regions[region_id] = true
 	_grab_hook_unlocked = bool(config.get_value("progress", "grab_hook_unlocked", false))
 	_boss_is_defeated = bool(config.get_value("progress", "boss_defeated", false))
+	_completed = _boss_is_defeated and bool(config.get_value("progress", "completed", false))
 
 
 func _save_graces() -> void:
@@ -708,10 +726,12 @@ func _save_graces() -> void:
 		config.set_value("map", region_id, bool(_discovered_regions.get(region_id, false)))
 	config.set_value("progress", "grab_hook_unlocked", _grab_hook_unlocked)
 	config.set_value("progress", "boss_defeated", _boss_is_defeated)
-	config.save(GRACE_SAVE_PATH)
+	config.set_value("progress", "completed", _completed)
+	config.save(_grace_save_path)
 
 
 func _restore_boss_progress() -> void:
+	_sync_finish()
 	if not _boss_is_defeated:
 		return
 	for boss in get_tree().get_nodes_in_group("dogana_boss"):
@@ -730,8 +750,10 @@ func reset_persistent_progress() -> void:
 	_discovered_regions = {"arrival": true}
 	_grab_hook_unlocked = false
 	_boss_is_defeated = false
-	if FileAccess.file_exists(GRACE_SAVE_PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(GRACE_SAVE_PATH))
+	_completed = false
+	_sync_finish()
+	if persistence_enabled and FileAccess.file_exists(_grace_save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_grace_save_path))
 	if _player:
 		if _player.has_method("lock_grab_hook"):
 			_player.call("lock_grab_hook")
